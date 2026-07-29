@@ -1,0 +1,48 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // 创建走 createTaskSecure 云函数（服务端配额强制），客户端禁止直建。
+    // update 禁止把归档任务改回活跃（复活绕配额），其余字段维持本人可改
+    //（现有客户端 update：归档、回写配图 URL、扣冻结卡）。
+    match /tasks/{taskId} {
+      allow read, delete: if request.auth != null && request.auth.uid == resource.data.userId;
+      allow create: if false;
+      allow update: if request.auth != null
+        && request.auth.uid == resource.data.userId
+        && request.resource.data.userId == resource.data.userId
+        && !(resource.data.isActive == false && request.resource.data.isActive == true);
+    }
+
+    // type:'makeup'（后悔卡补打卡）仅云函数 useRegretCard 可写；
+    // 客户端只能写普通打卡（无 type）或冻结卡（type:'freeze'）。
+    match /checkins/{checkinId} {
+      allow read, update, delete: if request.auth != null && request.auth.uid == resource.data.userId;
+      allow create: if request.auth != null
+        && request.resource.data.userId == request.auth.uid
+        && (!('type' in request.resource.data) || request.resource.data.type == 'freeze');
+    }
+
+    // 存放加密的 X refresh token —— 仅云函数（admin SDK）可读写，客户端一律拒绝。
+    match /users/{uid} {
+      allow read, write: if false;
+    }
+
+    // X 绑定状态镜像（云函数写入）—— 本人可读，客户端不可写。
+    // 加密 token 藏在 users 集合里不开放；UI 只需要这份 {xLinked, xScreenName}。
+    match /profiles/{uid} {
+      allow read: if request.auth != null && request.auth.uid == uid;
+      allow write: if false;
+    }
+
+    // 失败留痕（D-1 执行器写入，D-5 历史页读取）—— 本人可读，客户端不可写。
+    match /failures/{failureId} {
+      allow read: if request.auth != null && request.auth.uid == resource.data.userId;
+      allow write: if false;
+    }
+
+    // RevenueCat webhook 事件幂等表（防重放双记账）—— 仅云函数可读写。
+    match /rcEvents/{eventId} {
+      allow read, write: if false;
+    }
+  }
+}
